@@ -15,7 +15,15 @@ from PySide6.QtCore import QThread, Signal
 
 from src.hardware.profiler import SAM2Recommendation
 from src.models.sam2_manager import PointPrompt, SAM2Manager
+from src.processing.auto_roto import (
+    AutoRotoObject,
+    AutoRotoResult,
+    detect_shot_subjects,
+    plan_tracks,
+    shot_ranges_from_cuts,
+)
 from src.processing.mask_selection import trim_prompt_background
+from src.processing.scene_detector import detect_scene_cuts
 
 logger = logging.getLogger(__name__)
 
@@ -315,6 +323,181 @@ class PropagationWorker(QThread):
     def _on_frame(self, frame_idx: int, obj_id: int, mask: np.ndarray) -> None:
         self.frame_ready.emit(frame_idx, obj_id, mask)
         self.progress.emit("Propagating", frame_idx + 1, max(self._total_frames, 1))
+
+    def unload(self) -> None:
+        # Shared manager: only reset the per-video state, never free the
+        # weights owned by MainWindow.
+        if self._sam is not None:
+            self._sam.reset_video_state()
+
+
+class AutoRotoWorker(QThread):
+    """Detect every subject per shot and propagate each one (off GUI thread).
+
+    Planning (``detect_shot_subjects`` / ``plan_tracks``) decides the seeds;
+    tracking reuses the shared manager exactly like ``PropagationWorker``:
+    a fresh ``init_video`` per track, one ``add_mask_to_video`` seed per
+    shot that has one, then ``propagate_in_video`` inside that shot.
+    """
+
+    finished = Signal(object)  # AutoRotoResult or Exception
+    progress = Signal(str, int, int)  # stage, current, total
+
+    def __init__(
+        self,
+        recommendation: SAM2Recommendation,
+        sam_manager: SAM2Manager,
+        parent: Any | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self.rec = recommendation
+        self._sam = sam_manager
+        self._video_path: str | None = None
+        self._total_frames = 0
+        self._cuts: list[int] | None = None
+        self._text: str | None = None
+        self._cancel = threading.Event()
+        self.cancelled = False
+
+    def set_task(
+        self,
+        video_path: str,
+        total_frames: int,
+        cuts: Sequence[int] | None = None,
+        text: str | None = None,
+    ) -> None:
+        self._video_path = str(video_path)
+        self._total_frames = int(total_frames)
+        self._cuts = [int(c) for c in cuts] if cuts is not None else None
+        stripped = str(text).strip() if text is not None else ""
+        self._text = stripped or None
+
+    def cancel(self) -> None:
+        """Request cooperative cancellation between frames."""
+        self._cancel.set()
+
+    def run(self) -> None:
+        try:
+            if self._video_path is None:
+                raise ValueError("No video path set")
+
+            def supports_text() -> bool:
+                supports = getattr(self._sam, "supports_text_prompts", False)
+                return bool(supports() if callable(supports) else supports)
+
+            if self._text is not None and not supports_text():
+                raise RuntimeError(
+                    "Text prompts require SAM 3.1. Select SAM 3.1 in AI Model "
+                    "to find a subject by its name."
+                )
+
+            def stage(msg: str, cur: int = 0, total: int = 0) -> None:
+                self.progress.emit(msg, cur, total)
+
+            if self._cuts is None:
+                stage("Detecting scene cuts...")
+                detected = detect_scene_cuts(
+                    self._video_path, cancel_event=self._cancel
+                )
+            else:
+                detected = self._cuts
+            cuts = sorted(
+                {int(c) for c in detected if 0 < int(c) < self._total_frames}
+            )
+            shots = shot_ranges_from_cuts(cuts, self._total_frames)
+
+            if not self._cancel.is_set():
+                stage("Detecting subjects...")
+                per_shot = detect_shot_subjects(
+                    self._video_path,
+                    shots,
+                    self._sam,
+                    text=self._text,
+                    progress_cb=lambda msg, cur, total: stage(msg, cur, total),
+                    cancel_event=self._cancel,
+                )
+                tracks = plan_tracks(per_shot)
+            else:
+                tracks = []
+
+            objects: list[AutoRotoObject] = []
+            for track_index, track in enumerate(tracks):
+                if self._cancel.is_set():
+                    break
+                masks: dict[int, np.ndarray] = {}
+                stage(
+                    f"Preparing frames for subject {track_index + 1}...",
+                    0,
+                    max(self._total_frames, 1),
+                )
+                self._sam.init_video(
+                    self._video_path,
+                    progress_cb=lambda cur, total: stage(
+                        "Preparing frames", cur, total
+                    ),
+                )
+                for first, last in shots:
+                    if self._cancel.is_set():
+                        break
+                    seed = track.seeds.get(first)
+                    if seed is None:
+                        continue
+                    stage(
+                        f"Tracking subject {track_index + 1}...",
+                        first,
+                        max(self._total_frames, 1),
+                    )
+                    self._sam.add_mask_to_video(
+                        frame_idx=first,
+                        obj_id=1,
+                        mask=seed.mask,
+                    )
+                    chunk = self._sam.propagate_in_video(
+                        start_frame_idx=first,
+                        max_frames=last - first + 1,
+                        on_frame=self._on_frame,
+                        cancel_event=self._cancel,
+                    )
+                    for entry in chunk or []:
+                        frame_idx = int(entry[0])
+                        if first <= frame_idx <= last:
+                            masks[frame_idx] = np.asarray(entry[2]).astype(bool)
+                    # The seed frame is a mask the user would expect even
+                    # when a backend omits it from the propagated chunk.
+                    masks[first] = np.asarray(seed.mask).astype(bool)
+                if masks:
+                    objects.append(AutoRotoObject(index=track_index, masks=masks))
+
+            self.cancelled = self._cancel.is_set()
+            self.finished.emit(
+                AutoRotoResult(
+                    objects=objects,
+                    cuts=list(cuts),
+                    shots=list(shots),
+                    text=self._text,
+                    cancelled=self.cancelled,
+                )
+            )
+        except torch.cuda.OutOfMemoryError:
+            logger.error("Auto-Roto ran out of GPU memory")
+            try:
+                torch.cuda.empty_cache()
+            except Exception:  # noqa: BLE001, S110 - cache clear is best effort
+                pass
+            self.finished.emit(
+                RuntimeError(
+                    "Out of GPU memory while auto-roto. Close other GPU apps, "
+                    "or pick a smaller model in AI Model (e.g. SAM 2.1 Tiny)."
+                )
+            )
+        except Exception as exc:  # noqa: BLE001 - surfaced via finished().emit(exc)
+            logger.error("Auto-Roto failed: %s\n%s", exc, traceback.format_exc())
+            self.finished.emit(exc)
+
+    def _on_frame(self, frame_idx: int, obj_id: int, mask: np.ndarray) -> None:
+        self.progress.emit(
+            "Tracking subjects", frame_idx + 1, max(self._total_frames, 1)
+        )
 
     def unload(self) -> None:
         # Shared manager: only reset the per-video state, never free the

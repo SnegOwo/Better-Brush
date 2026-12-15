@@ -64,6 +64,7 @@ from src.hardware import ContentProfile, HardwareDetector, ModelSize, SAM2Profil
 from src.models.sam2_manager import MaskResult, PointPrompt, SAM2Manager
 from src.processing.frame_buffer import CleanFrameStore, FrameBuffer
 from src.processing.inference_worker import (
+    AutoRotoWorker,
     CleanBakeWorker,
     CleanUpWorker,
     InferenceWorker,
@@ -87,6 +88,7 @@ from src.processing.training_data import dataset_summary, export_clip
 from src.processing.video_reader import VideoReader
 from src.ui.assets import app_icon, logo_path
 from src.ui.components import CollapsibleSection, DiagnosticsConsole, Separator
+from src.ui.components.auto_roto_dialog import AutoRotoDialog
 from src.ui.components.export_dialog import ExportDialog
 from src.ui.components.export_progress import ExportProgressDialog
 from src.ui.components.gpu_monitor_dialog import GpuMonitorDialog
@@ -298,6 +300,7 @@ class MainWindow(QMainWindow):
         self._inference_worker: InferenceWorker | None = None
         self._pending_text_prompt: str | None = None
         self._propagation_worker: PropagationWorker | None = None
+        self._auto_roto_worker: AutoRotoWorker | None = None
         self._export_worker: ExportWorker | None = None
         self._export_progress_dlg = None
         self._export_started = 0.0
@@ -485,6 +488,13 @@ class MainWindow(QMainWindow):
         queue_act.setShortcut(QKeySequence("Ctrl+Shift+Q"))
         queue_act.triggered.connect(self._show_render_queue)
         export_menu.addAction(queue_act)
+
+        self._act_auto_roto = QAction("&Auto-Roto...", self)
+        self._act_auto_roto.setStatusTip(
+            "Find every subject in each shot and track them all."
+        )
+        self._act_auto_roto.triggered.connect(self._on_auto_roto)
+        export_menu.addAction(self._act_auto_roto)
 
         inspect_menu = menubar.addMenu("&Inspect")
         self._act_matte_inspector = QAction("&Matte QC Inspector", self)
@@ -841,6 +851,11 @@ class MainWindow(QMainWindow):
         self._btn_text_segment.setToolTip("Find a subject by name on this frame (SAM 3.1)")
         self._btn_text_segment.clicked.connect(self._run_text_segmentation)
         sec_segment.add_widget(self._btn_text_segment)
+
+        self._btn_auto_roto = QPushButton("Auto-Roto...")
+        self._btn_auto_roto.setToolTip("Detect every subject in each shot and track them all")
+        self._btn_auto_roto.clicked.connect(self._on_auto_roto)
+        sec_segment.add_widget(self._btn_auto_roto)
 
         self._btn_clear_points = QPushButton("Clear Points")
         self._btn_clear_points.clicked.connect(self._clear_points)
@@ -3369,6 +3384,12 @@ class MainWindow(QMainWindow):
         ):
             self._propagation_worker.cancel()
             self._propagation_worker.wait(3000)
+        if (
+            self._auto_roto_worker is not None
+            and self._auto_roto_worker.isRunning()
+        ):
+            self._auto_roto_worker.cancel()
+            self._auto_roto_worker.wait(3000)
         for worker in (self._inference_worker, self._export_worker):
             if worker is not None and worker.isRunning():
                 worker.wait(3000)
@@ -4160,6 +4181,134 @@ class MainWindow(QMainWindow):
             f"Found {len(results)} match(es){subject} (best score={best.score:.3f})"
         )
 
+    def _on_auto_roto(self) -> None:
+        if self._video_reader is None:
+            QMessageBox.warning(self, "No video", "Open a video first.")
+            return
+        if self._config.recommendation is None:
+            QMessageBox.warning(self, "No model", "Run hardware detection first.")
+            return
+        if self._recommendation_for_active_profile() is None:
+            QMessageBox.warning(self, "No model", "Run hardware detection first.")
+            return
+        if (
+            self._auto_roto_worker is not None
+            and self._auto_roto_worker.isRunning()
+        ) or (
+            self._propagation_worker is not None
+            and self._propagation_worker.isRunning()
+        ):
+            QMessageBox.warning(self, "Busy", "A background job is already running.")
+            return
+        dialog = AutoRotoDialog(
+            parent=self,
+            initial_text=self._edit_text_prompt.text().strip(),
+        )
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        self._start_auto_roto(dialog.text())
+
+    def _start_auto_roto(self, text: str | None) -> None:
+        if self._video_reader is None:
+            QMessageBox.warning(self, "No video", "Open a video first.")
+            return
+        if self._config.recommendation is None:
+            QMessageBox.warning(self, "No model", "Run hardware detection first.")
+            return
+        recommendation = self._recommendation_for_active_profile()
+        if recommendation is None:
+            QMessageBox.warning(self, "No model", "Run hardware detection first.")
+            return
+        if (
+            self._auto_roto_worker is not None
+            and self._auto_roto_worker.isRunning()
+        ):
+            QMessageBox.warning(self, "Busy", "Auto-Roto is already running.")
+            return
+        subject = f" for '{text}'" if text else ""
+        self._status.showMessage(f"Auto-Roto{subject}...")
+        self.setEnabled(False)
+        self._loading_overlay.show_message(
+            "Auto-Roto",
+            f"Finding and tracking every subject{subject}…",
+        )
+        self._auto_roto_worker = AutoRotoWorker(
+            recommendation,
+            self._ensure_sam_manager(recommendation),
+            self,
+        )
+        self._auto_roto_worker.set_task(
+            str(self._video_reader.path),
+            total_frames=self._video_reader.total_frames,
+            cuts=list(self._scene_cuts) if self._scene_cuts else None,
+            text=text,
+        )
+        self._auto_roto_worker.progress.connect(self._on_worker_progress)
+        self._auto_roto_worker.finished.connect(self._on_auto_roto_finished)
+        self._auto_roto_worker.start()
+
+    def _on_auto_roto_finished(self, result: object) -> None:
+        self._loading_overlay.hide_message()
+        self.setEnabled(True)
+        if isinstance(result, Exception):
+            logger.error("Auto-Roto failed: %s", result)
+            QMessageBox.critical(self, "Auto-Roto Error", str(result))
+            self._status.showMessage("Auto-Roto failed")
+            return
+        roto_objects = list(getattr(result, "objects", None) or [])
+        if not roto_objects:
+            QMessageBox.information(
+                self,
+                "Auto-Roto",
+                "No subjects found. Try a different subject name, or leave "
+                "it blank to find every subject.",
+            )
+            self._status.showMessage("Auto-Roto: no subjects found")
+            return
+
+        if not self._scene_cuts and getattr(result, "cuts", None):
+            self._scene_cuts = [int(c) for c in result.cuts]
+            self._timeline.set_scene_cuts(self._scene_cuts)
+            self._update_cut_label()
+            self._update_shot_profile_label()
+
+        pristine = (
+            len(self._objects) == 1
+            and not self._objects[0].masks
+            and not self._objects[0].points
+            and not self._objects[0].keyframes
+        )
+        created: list[SceneObject] = []
+        for index, roto_obj in enumerate(roto_objects):
+            target = (
+                self._objects[0]
+                if index == 0 and pristine
+                else self._new_object()
+            )
+            target.masks.clear()
+            for frame_idx, mask in (roto_obj.masks or {}).items():
+                target.masks[int(frame_idx)] = np.asarray(mask).astype(bool)
+            target.keyframes.clear()
+            target.keyframes.update(target.masks)
+            target.points.clear()
+            target.mattes.clear()
+            created.append(target)
+
+        if created:
+            self._set_active_object(created[0].obj_id)
+        self._timeline.set_keyframes(self._keyframes)
+        self._timeline.set_masked_frames(set(self._masks))
+        self._undo_manager.push(self._points, self._masks, self._keyframes)
+        self._mark_dirty()
+        self._show_current_frame()
+        total_masked = sum(len(obj.masks) for obj in created)
+        n_shots = len(getattr(result, "shots", None) or [])
+        note = " (cancelled)" if getattr(result, "cancelled", False) else ""
+        self._status.showMessage(
+            f"Auto-Roto complete - {len(created)} subject(s), "
+            f"{total_masked} masked frame(s), {n_shots} shot(s){note}"
+        )
+
     # ──────────────────────────────────────────────────────────────────────
     # Propagation (video predictor)
     # ──────────────────────────────────────────────────────────────────────
@@ -4834,6 +4983,12 @@ class MainWindow(QMainWindow):
         ):
             self._propagation_worker.cancel()
             self._propagation_worker.wait(5000)
+        if (
+            self._auto_roto_worker is not None
+            and self._auto_roto_worker.isRunning()
+        ):
+            self._auto_roto_worker.cancel()
+            self._auto_roto_worker.wait(5000)
         for worker in (
             self._inference_worker,
             self._export_worker,
