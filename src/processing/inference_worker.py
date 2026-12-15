@@ -334,9 +334,14 @@ class PropagationWorker(QThread):
 class AutoRotoWorker(QThread):
     """Detect every subject per shot and propagate each one (off GUI thread).
 
-    Planning (``detect_shot_subjects`` / ``plan_tracks``) decides the seeds;
-    tracking reuses the shared manager exactly like ``PropagationWorker``:
-    a fresh ``init_video`` per track, one ``add_mask_to_video`` seed per
+    Planning (``detect_shot_subjects`` / ``plan_tracks``) decides the seeds.
+    When the manager supports multi-object tracking, tracking reuses the
+    shared manager like ``PropagationWorker`` but in ONE pass: a single
+    ``init_video``, then per seeded shot a ``reset_tracking_state``, one
+    ``add_mask_to_video`` seed per seeded track (``obj_id`` = track + 1),
+    and a single ``propagate_in_video`` whose entries are split back to
+    their tracks. Single-object backends (SAM 3.1 / EfficientTAM) keep the
+    sequential loop instead: a fresh ``init_video`` per track, one seed per
     shot that has one, then ``propagate_in_video`` inside that shot.
     """
 
@@ -421,52 +426,116 @@ class AutoRotoWorker(QThread):
                 tracks = []
 
             objects: list[AutoRotoObject] = []
-            for track_index, track in enumerate(tracks):
-                if self._cancel.is_set():
-                    break
-                masks: dict[int, np.ndarray] = {}
-                stage(
-                    f"Preparing frames for subject {track_index + 1}...",
-                    0,
-                    max(self._total_frames, 1),
-                )
-                self._sam.init_video(
-                    self._video_path,
-                    progress_cb=lambda cur, total: stage(
-                        "Preparing frames", cur, total
-                    ),
-                )
-                for first, last in shots:
+            multi = bool(getattr(self._sam, "supports_multi_object_tracking", False))
+
+            if multi and tracks:
+                masks_by_track: list[dict[int, np.ndarray]] = [
+                    {} for _ in tracks
+                ]
+                if not self._cancel.is_set():
+                    self._sam.init_video(
+                        self._video_path,
+                        progress_cb=lambda cur, total: stage(
+                            "Preparing frames", cur, total
+                        ),
+                    )
+                    for first, last in shots:
+                        if self._cancel.is_set():
+                            break
+                        seeded = [
+                            (index, track.seeds[first])
+                            for index, track in enumerate(tracks)
+                            if first in track.seeds
+                        ]
+                        if not seeded:
+                            continue
+                        self._sam.reset_tracking_state()
+                        for track_index, seed in seeded:
+                            self._sam.add_mask_to_video(
+                                frame_idx=first,
+                                obj_id=track_index + 1,
+                                mask=seed.mask,
+                            )
+                        stage(
+                            f"Tracking {len(seeded)} subject(s)...",
+                            first,
+                            max(self._total_frames, 1),
+                        )
+                        chunk = self._sam.propagate_in_video(
+                            start_frame_idx=first,
+                            max_frames=last - first + 1,
+                            on_frame=self._on_frame,
+                            cancel_event=self._cancel,
+                        )
+                        seeded_obj_ids = {index + 1 for index, _seed in seeded}
+                        for entry in chunk or []:
+                            frame_idx = int(entry[0])
+                            obj_id = int(entry[1])
+                            if obj_id not in seeded_obj_ids:
+                                continue
+                            if first <= frame_idx <= last:
+                                masks_by_track[obj_id - 1][frame_idx] = (
+                                    np.asarray(entry[2]).astype(bool)
+                                )
+                        for track_index, seed in seeded:
+                            # Seed frame kept even when a backend omits it.
+                            masks_by_track[track_index][first] = np.asarray(
+                                seed.mask
+                            ).astype(bool)
+                objects = [
+                    AutoRotoObject(index=index, masks=masks)
+                    for index, masks in enumerate(masks_by_track)
+                    if masks
+                ]
+            else:
+                for track_index, track in enumerate(tracks):
                     if self._cancel.is_set():
                         break
-                    seed = track.seeds.get(first)
-                    if seed is None:
-                        continue
+                    masks: dict[int, np.ndarray] = {}
                     stage(
-                        f"Tracking subject {track_index + 1}...",
-                        first,
+                        f"Preparing frames for subject {track_index + 1}...",
+                        0,
                         max(self._total_frames, 1),
                     )
-                    self._sam.add_mask_to_video(
-                        frame_idx=first,
-                        obj_id=1,
-                        mask=seed.mask,
+                    self._sam.init_video(
+                        self._video_path,
+                        progress_cb=lambda cur, total: stage(
+                            "Preparing frames", cur, total
+                        ),
                     )
-                    chunk = self._sam.propagate_in_video(
-                        start_frame_idx=first,
-                        max_frames=last - first + 1,
-                        on_frame=self._on_frame,
-                        cancel_event=self._cancel,
-                    )
-                    for entry in chunk or []:
-                        frame_idx = int(entry[0])
-                        if first <= frame_idx <= last:
-                            masks[frame_idx] = np.asarray(entry[2]).astype(bool)
-                    # The seed frame is a mask the user would expect even
-                    # when a backend omits it from the propagated chunk.
-                    masks[first] = np.asarray(seed.mask).astype(bool)
-                if masks:
-                    objects.append(AutoRotoObject(index=track_index, masks=masks))
+                    for first, last in shots:
+                        if self._cancel.is_set():
+                            break
+                        seed = track.seeds.get(first)
+                        if seed is None:
+                            continue
+                        stage(
+                            f"Tracking subject {track_index + 1}...",
+                            first,
+                            max(self._total_frames, 1),
+                        )
+                        self._sam.add_mask_to_video(
+                            frame_idx=first,
+                            obj_id=1,
+                            mask=seed.mask,
+                        )
+                        chunk = self._sam.propagate_in_video(
+                            start_frame_idx=first,
+                            max_frames=last - first + 1,
+                            on_frame=self._on_frame,
+                            cancel_event=self._cancel,
+                        )
+                        for entry in chunk or []:
+                            frame_idx = int(entry[0])
+                            if first <= frame_idx <= last:
+                                masks[frame_idx] = np.asarray(entry[2]).astype(bool)
+                        # The seed frame is a mask the user would expect even
+                        # when a backend omits it from the propagated chunk.
+                        masks[first] = np.asarray(seed.mask).astype(bool)
+                    if masks:
+                        objects.append(
+                            AutoRotoObject(index=track_index, masks=masks)
+                        )
 
             self.cancelled = self._cancel.is_set()
             self.finished.emit(

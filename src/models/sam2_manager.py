@@ -191,6 +191,18 @@ class SAM2Manager:
         """True when the selected model can answer text prompts (SAM 3.1)."""
         return self.rec.model_size is ModelSize.SAM3_1
 
+    @property
+    def supports_multi_object_tracking(self) -> bool:
+        """True when one video state can track many objects at once.
+
+        SAM 3.1 and EfficientTAM are single-object here, so callers keep the
+        sequential per-subject loop for them.
+        """
+        return not (
+            self.rec.model_size is ModelSize.SAM3_1
+            or is_efficienttam(self.rec.model_size)
+        )
+
     def _config_name(self, size: ModelSize) -> str:
         """Hydra config name for *size*, resolving the custom sidecar."""
         if size is ModelSize.CUSTOM:
@@ -869,6 +881,16 @@ class SAM2Manager:
                         on_frame(entry[0], entry[1], entry[2])
         logger.info("Propagation complete: %d frame entries", len(results))
         return results
+
+    def reset_tracking_state(self) -> None:
+        """Clear objects/prompts from the video state, keeping loaded frames."""
+        if self._video_state is None or isinstance(
+            self._video_predictor, Sam3VideoAdapter
+        ):
+            return
+        reset_state = getattr(self._video_predictor, "reset_state", None)
+        if reset_state is not None:
+            reset_state(self._video_state)
 
     def reset_video_state(self) -> None:
         """Clear current video state (keeps model loaded)."""

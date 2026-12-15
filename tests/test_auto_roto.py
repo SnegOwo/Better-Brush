@@ -24,7 +24,7 @@ from PySide6.QtWidgets import QApplication, QLineEdit, QMessageBox, QPushButton
 
 from src.hardware.detector import Backend
 from src.hardware.profiler import ContentProfile, ModelSize, SAM2Recommendation
-from src.models.sam2_manager import MaskResult
+from src.models.sam2_manager import MaskResult, SAM2Manager
 from src.processing import auto_roto, inference_worker
 from src.processing.auto_roto import (
     AutoRotoObject,
@@ -278,6 +278,7 @@ class FakeAutoRotoManager:
         self,
         *,
         supports: bool = True,
+        multi_object_tracking: bool = True,
         shot_masks: list[list[np.ndarray]] | None = None,
         text_masks: list[np.ndarray] | None = None,
         propagate_exc: BaseException | None = None,
@@ -286,6 +287,7 @@ class FakeAutoRotoManager:
         extra_frame: bool = False,
     ) -> None:
         self.supports_text_prompts = supports
+        self.supports_multi_object_tracking = bool(multi_object_tracking)
         self.shot_masks = shot_masks or []
         self.text_masks = text_masks or []
         self.propagate_exc = propagate_exc
@@ -295,7 +297,7 @@ class FakeAutoRotoManager:
         self.calls: list[tuple] = []
         self.text_calls: list[tuple] = []
         self.multi_calls = 0
-        self._last_mask: np.ndarray | None = None
+        self._seeds: dict[int, np.ndarray] = {}
 
     def predict_frame_multi(self, frame, prompt_sets, multimask_output=True):
         self.calls.append(("predict_frame_multi",))
@@ -312,12 +314,17 @@ class FakeAutoRotoManager:
 
     def init_video(self, path, progress_cb=None):
         self.calls.append(("init_video", str(path)))
+        self._seeds = {}
         if progress_cb is not None:
             progress_cb(1, 1)
 
+    def reset_tracking_state(self):
+        self.calls.append(("reset_tracking_state",))
+        self._seeds = {}
+
     def add_mask_to_video(self, frame_idx, obj_id, mask):
         self.calls.append(("add_mask", int(frame_idx), int(obj_id)))
-        self._last_mask = np.asarray(mask).astype(bool)
+        self._seeds[int(obj_id)] = np.asarray(mask).astype(bool)
 
     def propagate_in_video(
         self, start_frame_idx, max_frames, on_frame=None, cancel_event=None
@@ -327,15 +334,15 @@ class FakeAutoRotoManager:
         )
         if self.propagate_exc is not None:
             raise self.propagate_exc
-        assert self._last_mask is not None
+        assert self._seeds
         entries = []
         for frame_idx in range(start_frame_idx, start_frame_idx + max_frames):
-            if self.omit_seed and frame_idx == start_frame_idx:
-                continue
-            mask = self._last_mask.copy()
-            entries.append((frame_idx, 1, mask, np.array([1.0])))
-            if on_frame is not None:
-                on_frame(frame_idx, 1, mask)
+            if not (self.omit_seed and frame_idx == start_frame_idx):
+                for obj_id in sorted(self._seeds):
+                    mask = self._seeds[obj_id].copy()
+                    entries.append((frame_idx, obj_id, mask, np.array([1.0])))
+                    if on_frame is not None:
+                        on_frame(frame_idx, obj_id, mask)
             if (
                 self.cancel_after_first_propagate
                 and frame_idx == start_frame_idx
@@ -344,7 +351,10 @@ class FakeAutoRotoManager:
                 cancel_event.set()
         if self.extra_frame:
             frame_idx = start_frame_idx + max_frames
-            entries.append((frame_idx, 1, self._last_mask.copy(), np.array([1.0])))
+            for obj_id in sorted(self._seeds):
+                entries.append(
+                    (frame_idx, obj_id, self._seeds[obj_id].copy(), np.array([1.0]))
+                )
         return entries
 
     def reset_video_state(self):
@@ -408,18 +418,16 @@ def test_worker_tracks_each_subject_per_shot_and_always_seeds(monkeypatch):
     inits = [call for call in fake.calls if call[0] == "init_video"]
     adds = [call for call in fake.calls if call[0] == "add_mask"]
     props = [call for call in fake.calls if call[0] == "propagate"]
-    assert inits == [("init_video", "clip.mp4")] * 2  # fresh init per track
-    assert sorted(adds) == sorted(
-        [
-            ("add_mask", 0, 1),
-            ("add_mask", 10, 1),
-            ("add_mask", 0, 1),
-            ("add_mask", 10, 1),
-        ]
-    )
-    assert sorted(props) == sorted(
-        [("propagate", 0, 10), ("propagate", 10, 10)] * 2
-    )
+    resets = [call for call in fake.calls if call[0] == "reset_tracking_state"]
+    assert inits == [("init_video", "clip.mp4")]  # one init for all subjects
+    assert resets == [("reset_tracking_state",)] * 2  # per seeded shot
+    assert adds == [
+        ("add_mask", 0, 1),
+        ("add_mask", 0, 2),
+        ("add_mask", 10, 1),
+        ("add_mask", 10, 2),
+    ]
+    assert props == [("propagate", 0, 10), ("propagate", 10, 10)]
 
     worker.unload()
     assert ("reset_video_state",) in fake.calls
@@ -440,10 +448,19 @@ def test_worker_skips_shots_without_a_seed(monkeypatch):
 
     result = emitted[0]
     assert isinstance(result, AutoRotoResult)
+    obj_a = _object_with_seed(result, subject_a)
     obj_b = _object_with_seed(result, subject_b)
     assert set(obj_b.masks) == set(range(10))
+    assert set(obj_a.masks) == set(range(20))
     adds = [call for call in fake.calls if call[0] == "add_mask"]
-    assert adds.count(("add_mask", 10, 1)) == 1  # only subject A reseeds
+    # Both seed shot 1 (obj_id = track index + 1); only A reseeds in shot 2.
+    assert adds[:2] == [("add_mask", 0, 1), ("add_mask", 0, 2)]
+    assert adds[2:] == [("add_mask", 10, obj_a.index + 1)]
+    assert ("add_mask", 10, obj_b.index + 1) not in adds
+    props = [call for call in fake.calls if call[0] == "propagate"]
+    assert props == [("propagate", 0, 10), ("propagate", 10, 10)]
+    resets = [call for call in fake.calls if call[0] == "reset_tracking_state"]
+    assert resets == [("reset_tracking_state",)] * 2
 
 
 def test_worker_auto_detects_cuts_when_none_given(monkeypatch):
@@ -487,12 +504,18 @@ def test_worker_cancel_emits_partial_result(monkeypatch):
     assert isinstance(result, AutoRotoResult)
     assert result.cancelled is True
     assert worker.cancelled is True
-    assert len(result.objects) == 1
-    assert set(result.objects[0].masks) == set(range(10))
+    # Both subjects were seeded in the one propagated shot before cancel.
+    assert len(result.objects) == 2
+    for obj in result.objects:
+        assert set(obj.masks) == set(range(10))
     inits = [call for call in fake.calls if call[0] == "init_video"]
     props = [call for call in fake.calls if call[0] == "propagate"]
+    resets = [call for call in fake.calls if call[0] == "reset_tracking_state"]
+    adds = [call for call in fake.calls if call[0] == "add_mask"]
     assert len(inits) == 1
-    assert len(props) == 1
+    assert props == [("propagate", 0, 10)]
+    assert resets == [("reset_tracking_state",)]
+    assert adds == [("add_mask", 0, 1), ("add_mask", 0, 2)]
 
 
 def test_worker_text_without_sam3_emits_runtime_error(monkeypatch):
@@ -551,6 +574,89 @@ def test_worker_oom_and_errors_arrive_as_exceptions(monkeypatch):
     worker.run()
     assert isinstance(emitted[0], RuntimeError)
     assert str(emitted[0]) == "boom"
+
+
+def test_manager_supports_multi_object_tracking_and_reset_tracking_state():
+    assert (
+        SAM2Manager(_recommendation(ModelSize.SMALL)).supports_multi_object_tracking
+        is True
+    )
+    assert (
+        SAM2Manager(_recommendation(ModelSize.SAM3_1)).supports_multi_object_tracking
+        is False
+    )
+    assert (
+        SAM2Manager(
+            _recommendation(ModelSize.EFFICIENTTAM_S)
+        ).supports_multi_object_tracking
+        is False
+    )
+    assert (
+        SAM2Manager(
+            _recommendation(ModelSize.EFFICIENTTAM_TI)
+        ).supports_multi_object_tracking
+        is False
+    )
+
+    manager = SAM2Manager(_recommendation(ModelSize.SMALL))
+    # No video state: a no-op (and must not raise).
+    manager.reset_tracking_state()
+
+    state = object()
+    seen: list[object] = []
+
+    class FakePredictor:
+        def reset_state(self, video_state):
+            seen.append(video_state)
+
+    manager._video_state = state
+    manager._video_predictor = FakePredictor()
+    manager.reset_tracking_state()
+    assert seen == [state]
+
+
+def test_worker_sequential_loop_when_multi_object_unsupported(monkeypatch):
+    reads: list[int] = []
+    _install_fake_reader(monkeypatch, reads)
+    subject_a = _mask_box(5, 5, 15, 15)
+    subject_a2 = _mask_box(7, 5, 17, 15)
+    subject_b = _mask_box(35, 5, 45, 15)
+    fake = FakeAutoRotoManager(
+        multi_object_tracking=False,
+        shot_masks=[[subject_a, subject_b], [subject_a2, subject_b]],
+    )
+    worker, emitted = _make_worker(fake)
+
+    worker.run()
+
+    result = emitted[0]
+    assert isinstance(result, AutoRotoResult)
+    assert result.cancelled is False
+    assert len(result.objects) == 2
+    obj_a = _object_with_seed(result, subject_a)
+    assert set(obj_a.masks) == set(range(20))
+    np.testing.assert_array_equal(obj_a.masks[10], subject_a2)
+    obj_b = _object_with_seed(result, subject_b)
+    assert set(obj_b.masks) == set(range(20))
+
+    inits = [call for call in fake.calls if call[0] == "init_video"]
+    adds = [call for call in fake.calls if call[0] == "add_mask"]
+    props = [call for call in fake.calls if call[0] == "propagate"]
+    resets = [call for call in fake.calls if call[0] == "reset_tracking_state"]
+    assert inits == [("init_video", "clip.mp4")] * 2  # fresh init per track
+    assert resets == []
+    assert adds == [
+        ("add_mask", 0, 1),
+        ("add_mask", 10, 1),
+        ("add_mask", 0, 1),
+        ("add_mask", 10, 1),
+    ]
+    assert props == [
+        ("propagate", 0, 10),
+        ("propagate", 10, 10),
+        ("propagate", 0, 10),
+        ("propagate", 10, 10),
+    ]
 
 
 # --------------------------------------------------------------------- #
