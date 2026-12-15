@@ -41,7 +41,8 @@ _STEPS = [
         "4 · Create the first mask",
         (
             "Press Segment Frame. SAM 2 turns your points into a crisp alpha matte "
-            "for the current frame."
+            "for the current frame. Or type a subject in the Segment panel's text "
+            "box and press Text Segment (requires SAM 3.1)."
         ),
     ),
     (
@@ -121,7 +122,10 @@ _STEPS = [
         (
             "In the right-side Hardware section or Inspect menu (Ctrl+Shift+G), choose Open "
             "Performance Monitor to see live GPU use, VRAM, temperature, thermal pressure, an "
-            "estimated render time, and a warning before a model is likely to run out of memory."
+            "estimated render time, and a warning before a model is likely to run out of memory. "
+            "The AI Model list also warns when a manually picked model needs more VRAM than "
+            "your GPU has; SAM 3.1 additionally needs the optional sam3 package, the gated "
+            "facebook/sam3.1 checkpoint and a CUDA GPU with about 15 GB VRAM."
         ),
     ),
     (
@@ -131,6 +135,26 @@ _STEPS = [
             "destinations between sessions. Pause, resume, or retry failed renders. Inspect → "
             "Version History (Ctrl+Shift+H) keeps recoverable checkpoints; Create Checkpoint "
             "saves one manually."
+        ),
+    ),
+    (
+        "14 · Find a subject by text (SAM 3.1)",
+        (
+            "Type a subject such as \"the guitarist\" in the Segment panel's text box and "
+            "press Text Segment. SAM 3.1 finds the best matching subject on the current "
+            "frame and applies that mask for you — no points needed. This requires SAM 3.1 "
+            "(its AI Model entry, the optional sam3 package and the gated checkpoint); "
+            "with any other model, place points and use Segment Frame instead."
+        ),
+    ),
+    (
+        "15 · Let Auto-Roto do the clip",
+        (
+            "Press Auto-Roto… in the Segment panel (also under the Export menu). Leave "
+            "the subject blank to find every subject in each shot with the current model, "
+            "or type a name to run SAM 3.1 text prompts for that subject instead. "
+            "Auto-Roto creates one object per subject and tracks them through the clip. "
+            "On a laptop GPU it can take minutes; you can cancel and partial results are kept."
         ),
     ),
 ]
@@ -145,6 +169,8 @@ _STEP_ACTIONS: dict[int, tuple[str, str]] = {
     10: ("shot_profiles", "Open Shot Profiles"),
     11: ("gpu_monitor", "Open Performance Monitor"),
     12: ("queue", "Open Batch Render Queue"),
+    13: ("text_segment", "Focus text prompt"),
+    14: ("auto_roto", "Open Auto-Roto"),
 }
 
 
@@ -163,6 +189,8 @@ _STEP_META: dict[int, tuple[str, str]] = {
     10: ("Inspect → Shot Profiles", "Ctrl+Shift+P"),
     11: ("Inspect → GPU Performance Monitor", "Ctrl+Shift+G"),
     12: ("Export → Batch Render Queue", "Inspect → History: Ctrl+Shift+H"),
+    13: ("Right sidebar → Segment", "Text Segment (SAM 3.1)"),
+    14: ("Right sidebar → Segment → Auto-Roto…", "Also Export → Auto-Roto…"),
 }
 
 

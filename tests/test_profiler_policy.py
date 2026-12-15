@@ -230,6 +230,37 @@ def test_sam3_1_can_be_forced_and_recommended(monkeypatch) -> None:
     assert "huggingface.co/facebook/sam3.1" in automatic.checkpoint_url
 
 
+def test_manual_sam3_1_warns_on_8gb_gpu() -> None:
+    warning = _SUT.manual_model_warning(
+        _profile(_gpu(8_000, 8_000)), ModelSize.SAM3_1
+    )
+    assert warning is not None
+    assert "15000" in warning
+    assert _SUT._pick_model(_gpu(8_000, 8_000)).value in warning
+
+
+def test_manual_small_on_24gb_gpu_fits() -> None:
+    assert (
+        _SUT.manual_model_warning(_profile(_gpu(24_000, 24_000)), ModelSize.SMALL)
+        is None
+    )
+
+
+def test_manual_small_without_gpu_warns_about_cpu() -> None:
+    warning = _SUT.manual_model_warning(_profile(), ModelSize.SMALL)
+    assert warning is not None
+    assert "CPU" in warning
+
+
+def test_manual_tiny_warns_on_4gb_gpu() -> None:
+    warning = _SUT.manual_model_warning(
+        _profile(_gpu(4_000, 4_000)), ModelSize.TINY
+    )
+    assert warning is not None
+    assert "2800" in warning
+    assert _SUT._pick_model(_gpu(4_000, 4_000)).value in warning
+
+
 def test_user_message_mentions_conservative_choice() -> None:
     rec = _SUT.recommend(_profile(_gpu(11_000, 12_288)))
     assert "conservateur" in rec.user_message

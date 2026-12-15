@@ -221,6 +221,32 @@ class SAM2Profiler:
             user_message=msg,
         )
 
+    def manual_model_warning(
+        self, profile: HardwareProfile, model_size: ModelSize
+    ) -> str | None:
+        target = self._pick_target_gpu(profile)
+        if model_size is ModelSize.SAM3_1 and (
+            profile.best_backend is not Backend.CUDA or target is None
+        ):
+            return (
+                "SAM 3.1 requires an NVIDIA CUDA GPU. "
+                "Pick a SAM 2.1 model on this computer."
+            )
+        if target is None or target.total_vram_mb <= 0:
+            return (
+                "No compatible GPU was detected, so inference will run on the CPU "
+                "and be very slow. Pick a small model (e.g. sam2.1_hiera_tiny)."
+            )
+        required = self._VRAM_THRESHOLDS.get(model_size)
+        if required and int(target.total_vram_mb * self._VRAM_SAFETY_FACTOR) < required:
+            return (
+                f"{model_size.value} needs about {required} MB of GPU memory, "
+                f"but {target.name} has {target.total_vram_mb} MB VRAM. "
+                f"It may run out of memory or crash. "
+                f"Suggested: {self._pick_model(target).value}."
+            )
+        return None
+
     @staticmethod
     def _pick_target_gpu(profile: HardwareProfile) -> GPUInfo | None:
         cuda = [g for g in profile.gpus if g.backend == Backend.CUDA]

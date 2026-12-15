@@ -62,6 +62,7 @@ from src.export.exporter import Exporter
 from src.export.render_queue import RenderQueue
 from src.hardware import ContentProfile, HardwareDetector, ModelSize, SAM2Profiler
 from src.models.sam2_manager import MaskResult, PointPrompt, SAM2Manager
+from src.models.sam3_adapter import sam3_is_available
 from src.processing.frame_buffer import CleanFrameStore, FrameBuffer
 from src.processing.inference_worker import (
     AutoRotoWorker,
@@ -2906,6 +2907,34 @@ class MainWindow(QMainWindow):
             return
         self._recommend_now(force_model=self._selected_force_model())
         self._sync_combos()
+        if forced := self._selected_force_model():
+            self._warn_if_manual_model_unfit(forced)
+
+    def _warn_if_manual_model_unfit(self, forced: ModelSize) -> None:
+        try:
+            profile = HardwareDetector().detect()
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Could not detect hardware for model warning: %s", exc)
+            return
+        warnings: list[str] = []
+        profiler_warning = SAM2Profiler().manual_model_warning(profile, forced)
+        if profiler_warning:
+            warnings.append(profiler_warning)
+        if forced is ModelSize.SAM3_1 and not sam3_is_available():
+            warnings.append(
+                "The optional sam3 package is not installed, so SAM 3.1 cannot load yet. "
+                "Install it with: pip install -e '.[sam3]' "
+                "(and sign in to Hugging Face for the gated facebook/sam3.1 checkpoint)."
+            )
+        if not warnings:
+            return
+        label = getattr(self, "_lbl_hw", None)
+        if label is not None:
+            base = label.text().split("\n\n⚠ ")[0]
+            label.setText(base + "\n\n⚠ " + "\n\n⚠ ".join(warnings))
+        QMessageBox.warning(
+            self, "Model may not work on this computer", "\n\n".join(warnings)
+        )
 
     def _sync_combos(self) -> None:
         if not hasattr(self, "_combo_mode") or getattr(self, "_syncing", True):
@@ -2972,10 +3001,19 @@ class MainWindow(QMainWindow):
             "gpu_monitor": self._show_gpu_monitor,
             "queue": self._show_render_queue,
             "history": self._show_history,
+            "text_segment": self._focus_text_prompt,
+            "auto_roto": self._on_auto_roto,
         }
         handler = handlers.get(action)
         if handler is not None:
             handler()
+
+    def _focus_text_prompt(self) -> None:
+        self._edit_text_prompt.setFocus()
+        self._edit_text_prompt.selectAll()
+        self._status.showMessage(
+            "Type a subject, then press Text Segment (requires SAM 3.1)."
+        )
 
     def _open_log_folder(self) -> None:
         log_dir = log_file_path().parent
@@ -3943,7 +3981,7 @@ class MainWindow(QMainWindow):
             return None
         model = self._active_profile().model
         if model is None:
-            return self._auto_recommendation or recommendation
+            return self._config.recommendation or self._auto_recommendation or recommendation
         try:
             profile = HardwareDetector().detect()
             return SAM2Profiler().recommend(
