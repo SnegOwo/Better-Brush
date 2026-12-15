@@ -33,6 +33,7 @@ from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
     QMainWindow,
     QMessageBox,
     QPushButton,
@@ -295,6 +296,7 @@ class MainWindow(QMainWindow):
         self._propagated_frames: set[int] = set()
         self._sam_manager: SAM2Manager | None = None
         self._inference_worker: InferenceWorker | None = None
+        self._pending_text_prompt: str | None = None
         self._propagation_worker: PropagationWorker | None = None
         self._export_worker: ExportWorker | None = None
         self._export_progress_dlg = None
@@ -828,6 +830,17 @@ class MainWindow(QMainWindow):
         self._btn_segment.setToolTip("Create or refresh the mask on the current frame")
         self._btn_segment.clicked.connect(self._run_segmentation)
         sec_segment.add_widget(self._btn_segment)
+
+        self._edit_text_prompt = QLineEdit()
+        self._edit_text_prompt.setPlaceholderText(
+            "Or find by text (SAM 3.1): e.g. the guitarist"
+        )
+        sec_segment.add_widget(self._edit_text_prompt)
+
+        self._btn_text_segment = QPushButton("Text Segment")
+        self._btn_text_segment.setToolTip("Find a subject by name on this frame (SAM 3.1)")
+        self._btn_text_segment.clicked.connect(self._run_text_segmentation)
+        sec_segment.add_widget(self._btn_text_segment)
 
         self._btn_clear_points = QPushButton("Clear Points")
         self._btn_clear_points.clicked.connect(self._clear_points)
@@ -4064,6 +4077,88 @@ class MainWindow(QMainWindow):
             self._status.showMessage(f"Mask generated (score={best.score:.3f})")
         else:
             self._status.showMessage("No mask found")
+
+    def _run_text_segmentation(self) -> None:
+        if self._frame_buffer is None:
+            QMessageBox.warning(self, "No video", "Open a video first.")
+            return
+        if self._config.recommendation is None:
+            QMessageBox.warning(self, "No model", "Run hardware detection first.")
+            return
+        recommendation = self._recommendation_for_active_profile()
+        if recommendation is None:
+            QMessageBox.warning(self, "No model", "Run hardware detection first.")
+            return
+        text = self._edit_text_prompt.text().strip()
+        if not text:
+            QMessageBox.warning(
+                self,
+                "No text prompt",
+                "Type a subject to find first, e.g. 'the guitarist'.",
+            )
+            return
+        if recommendation.model_size is not ModelSize.SAM3_1:
+            QMessageBox.warning(
+                self,
+                "SAM 3.1 required",
+                "Text prompts need SAM 3.1. Select SAM 3.1 in AI Model, "
+                "then try Text Segment again.",
+            )
+            return
+        frame = self._frame_buffer.get(self._current_frame_idx)
+        if frame is None:
+            return
+        self._pending_text_prompt = text
+        self._status.showMessage(f"Finding '{text}' by text...")
+        self.setEnabled(False)
+        self._loading_overlay.show_message(
+            "Text Segment", f"SAM 3.1 is looking for '{text}'…"
+        )
+        self._inference_worker = InferenceWorker(
+            recommendation,
+            sam_manager=self._ensure_sam_manager(recommendation),
+            parent=self,
+        )
+        self._inference_worker.set_task_text(frame, text)
+        self._inference_worker.progress.connect(
+            lambda msg: self._status.showMessage(msg)
+        )
+        self._inference_worker.finished.connect(self._on_text_segment_finished)
+        self._inference_worker.start()
+
+    def _on_text_segment_finished(self, result: object) -> None:
+        self._loading_overlay.hide_message()
+        self.setEnabled(True)
+        text = self._pending_text_prompt
+        self._pending_text_prompt = None
+        if isinstance(result, Exception):
+            logger.error("Text segmentation failed: %s", result)
+            QMessageBox.critical(self, "Segmentation Error", str(result))
+            self._status.showMessage("Text segmentation failed")
+            return
+        results: list[MaskResult] = result
+        if not results:
+            subject = f" for '{text}'" if text else ""
+            QMessageBox.information(
+                self,
+                "No match",
+                f"No match{subject} on this frame. Try a different description.",
+            )
+            self._status.showMessage("No match found")
+            return
+        best = max(results, key=lambda item: item.score)
+        selected_mask = np.asarray(best.mask).astype(bool)
+        self._masks[self._current_frame_idx] = selected_mask
+        self._keyframes.add(self._current_frame_idx)
+        self._canvas.set_mask(selected_mask)
+        self._timeline.set_keyframes(self._keyframes)
+        self._timeline.set_masked_frames(set(self._masks))
+        self._undo_manager.push(self._points, self._masks, self._keyframes)
+        self._mark_dirty()
+        subject = f" for '{text}'" if text else ""
+        self._status.showMessage(
+            f"Found {len(results)} match(es){subject} (best score={best.score:.3f})"
+        )
 
     # ──────────────────────────────────────────────────────────────────────
     # Propagation (video predictor)

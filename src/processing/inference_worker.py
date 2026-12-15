@@ -45,11 +45,21 @@ class InferenceWorker(QThread):
         self._points: list[PointPrompt] = []
         self._mask: np.ndarray | None = None
         self._mask_points: list = []
+        self._text: str | None = None
 
     def set_task(self, frame: np.ndarray, points: list[PointPrompt]) -> None:
         self._frame = frame
         self._points = list(points)
         self._mask = None
+        self._text = None
+
+    def set_task_text(self, frame: np.ndarray, text: str) -> None:
+        """Run a SAM 3.1 text prompt: find *text* on this frame."""
+        self._frame = frame
+        self._points = []
+        self._mask = None
+        self._mask_points = []
+        self._text = text
 
     def set_task_mask(
         self,
@@ -66,6 +76,7 @@ class InferenceWorker(QThread):
         self._points = []
         self._mask = mask
         self._mask_points = list(points or [])
+        self._text = None
 
     def run(self) -> None:
         try:
@@ -74,6 +85,11 @@ class InferenceWorker(QThread):
                 self._sam = SAM2Manager(self.rec)
             if self._frame is None:
                 raise ValueError("No frame set")
+            if self._text is not None:
+                self.progress.emit(f"Finding '{self._text}' by text...")
+                results = self._sam.predict_frame_text(self._frame, self._text)
+                self.finished.emit(results)
+                return
             if self._mask is not None:
                 self.progress.emit("Refining brush mask with SAM 2...")
                 results = self._sam.predict_frame_from_mask(

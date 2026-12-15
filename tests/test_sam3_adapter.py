@@ -70,10 +70,26 @@ class FakeProcessor:
         self.model = model
         self.device = device
         self.frames: list[np.ndarray] = []
+        self.text_calls: list[dict] = []
+        self.text_output: dict = {
+            "masks": np.zeros((0, _H, _W), dtype=bool),
+            "scores": np.zeros(0, dtype=np.float32),
+            "boxes": np.zeros((0, 4), dtype=np.float32),
+        }
+        self.text_keyword = "state"
 
     def set_image(self, image, state=None):
         self.frames.append(np.asarray(image))
         return {"original_height": image.shape[0], "original_width": image.shape[1]}
+
+    def set_text_prompt(self, **kwargs):
+        self.text_calls.append(kwargs)
+        if self.text_keyword not in kwargs:
+            raise TypeError(
+                "set_text_prompt() got an unexpected keyword argument "
+                f"'{self.text_keyword}'"
+            )
+        return self.text_output
 
 
 def _candidates() -> tuple[np.ndarray, np.ndarray, np.ndarray]:
@@ -371,6 +387,110 @@ def test_image_adapter_does_not_build_before_first_use(tmp_path):
     assert adapter.is_loaded
     assert model.build_kwargs["load_from_HF"] is False
     assert model.build_kwargs["enable_inst_interactivity"] is True
+
+
+# --------------------------------------------------------------------- #
+# Image adapter: text prompts
+# --------------------------------------------------------------------- #
+def _text_adapter(tmp_path, text_output):
+    model = FakeImageModel(*_candidates())
+    adapter = _image_adapter_with_model(model, tmp_path)
+    adapter.set_image(_frame())
+    adapter._processor.text_output = text_output
+    return adapter
+
+
+def test_predict_text_returns_normalised_candidates(tmp_path):
+    masks, scores, _logits = _candidates()
+    boxes = np.array([[5, 5, 20, 20], [30, 10, 55, 35]], dtype=np.float32)
+    adapter = _text_adapter(
+        tmp_path,
+        {"masks": masks.astype(np.float32), "scores": scores, "boxes": boxes},
+    )
+
+    out_masks, out_scores, out_boxes = adapter.predict_text("the guitarist")
+
+    assert out_masks.shape == (2, _H, _W)
+    assert out_masks.dtype == bool
+    np.testing.assert_array_equal(out_masks, masks)
+    assert out_scores.shape == (2,) and out_scores.dtype == np.float32
+    np.testing.assert_allclose(out_scores, scores)
+    assert out_boxes.shape == (2, 4) and out_boxes.dtype == np.float32
+    np.testing.assert_allclose(out_boxes, boxes)
+    call = adapter._processor.text_calls[-1]
+    assert call["prompt"] == "the guitarist"
+    assert call["state"]["original_width"] == _W
+
+
+def test_predict_text_squeezes_channel_and_defaults_scores_boxes(tmp_path):
+    masks, _scores, _logits = _candidates()
+    adapter = _text_adapter(tmp_path, {"masks": masks[:, None]})
+
+    out_masks, out_scores, out_boxes = adapter.predict_text("a guitar")
+
+    assert out_masks.shape == (2, _H, _W) and out_masks.dtype == bool
+    np.testing.assert_array_equal(out_scores, np.zeros(2, dtype=np.float32))
+    np.testing.assert_array_equal(out_boxes, np.zeros((2, 4), dtype=np.float32))
+
+
+def test_predict_text_single_2d_mask_becomes_one_candidate(tmp_path):
+    mask = _candidates()[0][0]
+    adapter = _text_adapter(
+        tmp_path, {"masks": mask, "scores": [0.75], "boxes": [1, 2, 3, 4]}
+    )
+
+    out_masks, out_scores, out_boxes = adapter.predict_text("the guitarist")
+
+    assert out_masks.shape == (1, _H, _W)
+    np.testing.assert_array_equal(out_masks[0], mask)
+    np.testing.assert_allclose(out_scores, [0.75])
+    np.testing.assert_allclose(out_boxes, [[1, 2, 3, 4]])
+
+
+def test_predict_text_empty_output_keeps_frame_shape(tmp_path):
+    adapter = _text_adapter(
+        tmp_path,
+        {
+            "masks": np.zeros((0, _H, _W), dtype=bool),
+            "scores": np.zeros(0, dtype=np.float32),
+            "boxes": np.zeros((0, 4), dtype=np.float32),
+        },
+    )
+
+    out_masks, out_scores, out_boxes = adapter.predict_text("nothing here")
+
+    assert out_masks.shape == (0, _H, _W)
+    assert out_scores.shape == (0,)
+    assert out_boxes.shape == (0, 4)
+
+
+def test_predict_text_requires_set_image(tmp_path):
+    model = FakeImageModel(*_candidates())
+    adapter = _image_adapter_with_model(model, tmp_path)
+    with pytest.raises(Sam3StateError):
+        adapter.predict_text("the guitarist")
+
+
+@pytest.mark.parametrize("text", ["", "   ", "\n\t"])
+def test_predict_text_rejects_blank_text(tmp_path, text):
+    adapter = _text_adapter(tmp_path, {"masks": _candidates()[0]})
+    with pytest.raises(ValueError):
+        adapter.predict_text(text)
+
+
+def test_predict_text_falls_back_to_inference_state_keyword(tmp_path):
+    masks, scores, _logits = _candidates()
+    adapter = _text_adapter(
+        tmp_path, {"masks": masks, "scores": scores, "boxes": np.zeros((2, 4))}
+    )
+    adapter._processor.text_keyword = "inference_state"
+
+    out_masks, _out_scores, _out_boxes = adapter.predict_text("the guitarist")
+
+    assert out_masks.shape == (2, _H, _W)
+    last = adapter._processor.text_calls[-1]
+    assert "inference_state" in last
+    assert last["prompt"] == "the guitarist"
 
 
 # --------------------------------------------------------------------- #

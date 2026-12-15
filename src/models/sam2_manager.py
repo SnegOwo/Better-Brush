@@ -186,6 +186,11 @@ class SAM2Manager:
     def device(self) -> str:
         return self.rec.device
 
+    @property
+    def supports_text_prompts(self) -> bool:
+        """True when the selected model can answer text prompts (SAM 3.1)."""
+        return self.rec.model_size is ModelSize.SAM3_1
+
     def _config_name(self, size: ModelSize) -> str:
         """Hydra config name for *size*, resolving the custom sidecar."""
         if size is ModelSize.CUSTOM:
@@ -396,6 +401,50 @@ class SAM2Manager:
                 )
             )
         return results
+
+    def predict_frame_text(
+        self, frame: np.ndarray, text: str
+    ) -> list[MaskResult]:
+        """Find every mask matching *text* on a single frame (SAM 3.1 only).
+
+        Args:
+            frame: RGB uint8 array HxWx3.
+            text: Subject description, e.g. ``"the guitarist"``.
+
+        Returns:
+            One :class:`MaskResult` per candidate the model returned
+            (possibly empty when nothing matches).
+
+        Raises:
+            RuntimeError: When the selected model is not SAM 3.1 — raised
+                before anything is loaded.
+            ValueError: When *text* is empty or whitespace.
+        """
+        if not self.supports_text_prompts:
+            raise RuntimeError(
+                "Text prompts require SAM 3.1. Select SAM 3.1 in AI Model "
+                "to find a subject by its name."
+            )
+        if not text or not str(text).strip():
+            raise ValueError("predict_frame_text requires a non-empty text prompt")
+        self.load_image_predictor()
+        predictor = self._image_predictor
+        if not isinstance(predictor, Sam3ImageAdapter):
+            raise RuntimeError(  # noqa: TRY004 - manager errors are RuntimeError
+                "Text prompts require the SAM 3.1 image predictor, but the "
+                f"loaded predictor is {type(predictor).__name__}."
+            )
+        with self._speed_context(), torch.inference_mode():
+            predictor.set_image(frame)
+            masks, scores, _boxes = predictor.predict_text(str(text).strip())
+        return [
+            MaskResult(
+                mask=np.asarray(masks[i]).astype(bool),
+                score=float(scores[i]) if i < len(scores) else 0.0,
+                logits=None,
+            )
+            for i in range(masks.shape[0])
+        ]
 
     def predict_frame_multi(
         self,

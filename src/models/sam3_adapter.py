@@ -367,6 +367,7 @@ class Sam3ImageAdapter:
         self._state: Any | None = None
         self._frame_hw: tuple[int, int] = (0, 0)
         self._uses_state_kwarg = True
+        self._uses_state_kwarg_text = True
 
     @property
     def is_loaded(self) -> bool:
@@ -477,6 +478,51 @@ class Sam3ImageAdapter:
         masks, scores, logits = self._call_predict_inst(**kwargs)
         return _normalise_image_outputs(masks, scores, logits)
 
+    def predict_text(
+        self, text: str
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """Find mask candidates for *text* on the frame set by ``set_image``.
+
+        Args:
+            text: Subject description, e.g. ``"the guitarist"``.
+
+        Returns:
+            ``(masks, scores, boxes)`` where *masks* is a ``(N, H, W)`` bool
+            array, *scores* is a ``(N,)`` float32 array and *boxes* is a
+            ``(N, 4)`` float32 XYXY array (zeros when the model returns none).
+
+        Raises:
+            ValueError: When *text* is empty or whitespace.
+            Sam3StateError: When ``set_image`` was not called first.
+        """
+        if not text or not str(text).strip():
+            raise ValueError("predict_text requires a non-empty text prompt")
+        if self._state is None:
+            raise Sam3StateError("set_image() must be called before predict_text()")
+        self.ensure_loaded()
+        assert self._processor is not None
+        with torch.inference_mode():
+            outputs = self._call_set_text_prompt(str(text).strip())
+        return _normalise_text_outputs(outputs, self._frame_hw)
+
+    def _call_set_text_prompt(self, text: str) -> Any:
+        """Call ``set_text_prompt`` handling both state keyword spellings."""
+        assert self._processor is not None
+        if self._uses_state_kwarg_text:
+            try:
+                return self._processor.set_text_prompt(state=self._state, prompt=text)
+            except TypeError as exc:
+                message = str(exc)
+                if "state" not in message:
+                    raise
+                self._uses_state_kwarg_text = False
+                logger.debug(
+                    "set_text_prompt does not accept 'state', retrying with "
+                    "'inference_state' (%s)",
+                    message,
+                )
+        return self._processor.set_text_prompt(inference_state=self._state, prompt=text)
+
     def predict_from_mask(
         self,
         frame: np.ndarray,
@@ -560,6 +606,49 @@ def _normalise_image_outputs(
         if logit_array.ndim == 4:
             logit_array = logit_array[:, 0]
     return mask_array, score_array, logit_array
+
+
+def _normalise_text_outputs(
+    outputs: Any, frame_hw: tuple[int, int] = (0, 0)
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Coerce a ``set_text_prompt`` dict into ``(masks, scores, boxes)``.
+
+    Masks become ``(N, H, W)`` bool (a singleton channel dimension is
+    squeezed, like :func:`_normalise_image_outputs`), scores become
+    ``(N,)`` float32 (zeros when missing) and boxes ``(N, 4)`` float32
+    XYXY (zeros when missing or empty).
+    """
+    height, width = frame_hw
+    getter = outputs.get if hasattr(outputs, "get") else lambda _k, _d=None: _d
+    raw_masks = _to_numpy(getter("masks"))
+    if raw_masks is None or np.asarray(raw_masks).size == 0:
+        # An empty candidate list still reports the frame size.
+        if raw_masks is not None and np.asarray(raw_masks).ndim == 3:
+            height, width = np.asarray(raw_masks).shape[1:]
+        masks = np.zeros((0, height, width), dtype=bool)
+    else:
+        masks = np.asarray(raw_masks)
+        if masks.ndim == 2:
+            masks = masks[None]
+        elif masks.ndim == 4:
+            masks = masks[:, 0] if masks.shape[1] == 1 else masks[:, :, :, 0]
+        masks = masks if masks.dtype == bool else masks > 0.0
+    count = int(masks.shape[0])
+
+    raw_scores = _to_numpy(getter("scores"))
+    scores = np.zeros(count, dtype=np.float32)
+    if raw_scores is not None:
+        parsed = np.asarray(raw_scores, dtype=np.float32).reshape(-1)
+        scores[: min(count, parsed.size)] = parsed[: min(count, parsed.size)]
+
+    boxes = np.zeros((count, 4), dtype=np.float32)
+    raw_boxes = _to_numpy(getter("boxes"))
+    if raw_boxes is not None and np.asarray(raw_boxes).size:
+        flat = np.asarray(raw_boxes, dtype=np.float32).reshape(-1)
+        rows = min(count, flat.size // 4)
+        if rows:
+            boxes[:rows] = flat[: rows * 4].reshape(rows, 4)
+    return masks, scores, boxes
 
 
 class Sam3VideoAdapter:
