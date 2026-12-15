@@ -91,12 +91,17 @@ datas = [
     )
 ]
 
-# Dev-only torch payloads: C++ headers and unit-test data are not needed.
-datas = [
-    (src, dest)
-    for src, dest in datas
-    if not dest.replace("\\", "/").startswith(("torch/include", "torch/testing"))
-]
+# Dev-only torch payloads: C++ headers, unit-test data, static import
+# libraries and type stubs are not loaded at runtime.
+def _is_torch_dev_file(dest: str) -> bool:
+    d = dest.replace("\\", "/")
+    if d.startswith(("torch/include", "torch/testing")):
+        return True
+    return d.startswith("torch/") and d.endswith((".lib", ".pyi"))
+
+
+datas = [(src, dest) for src, dest in datas if not _is_torch_dev_file(dest)]
+binaries = [(src, dest) for src, dest in binaries if not _is_torch_dev_file(dest)]
 
 # SAM 2 pulls in Hydra/OmegaConf at runtime for its config system.
 for _pkg in ("hydra", "omegaconf"):
@@ -105,8 +110,17 @@ for _pkg in ("hydra", "omegaconf"):
     binaries += _b
     hiddenimports += _h
 
-# App assets (logo + icons).
+# App assets (logo + icons). The intro movie in assets/icons is not
+# referenced by the app; shipping it would add ~62 MB for nothing.
 datas.append((str(PROJECT_ROOT / "assets"), "assets"))
+datas = [
+    (src, dest)
+    for src, dest in datas
+    if not (
+        dest.replace("\\", "/").startswith("assets/")
+        and dest.endswith(".mov")
+    )
+]
 
 # Face-landmarker model for one-click mouth/eye isolation.
 _face_model = PROJECT_ROOT / "checkpoints" / "face_landmarker.task"
