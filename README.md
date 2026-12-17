@@ -54,17 +54,17 @@ an external drive, and is removed by deleting its folder.
 
 ### Also works — the installer
 
-1. In the **`installer/`** folder, download **all four files** into the same
-   folder: `BetterBrush-1.1.0-Windows-Setup.exe` and the three `Setup-*.bin`
-   parts.
+1. In the **`installer/`** folder, download **every file shown there** into the
+   same folder: `BetterBrush-1.1.0-Windows-Setup.exe` and its `Setup-*.bin`
+   parts (two parts for 1.1.0).
 2. Run the `.exe`. It installs Better Brush **and registers all three panels**
    (After Effects, Premiere Pro, EffectCraft) — there are no component choices.
 3. Restart your editor. In After Effects or Premiere Pro, open
    **Window → Extensions → Better Brush**.
 
-> **Why four files?** Windows caps a single `.exe` at 4.2 GB, so the installer
-> ships as one `.exe` plus three `.bin` slices. All four are required — keep
-> them together.
+> **Why several files?** Windows limits a single setup `.exe` to about 4 GB,
+> so the installer ships as one `.exe` plus `.bin` parts. All of them are
+> required — keep them together.
 
 ### Only need one editor panel?
 
