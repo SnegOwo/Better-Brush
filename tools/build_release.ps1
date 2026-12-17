@@ -93,8 +93,14 @@ foreach ($doc in "README.md", "CHANGELOG.md", "LICENSE", "THIRD-PARTY-NOTICES.md
     Copy-Item -Force (Join-Path $root $doc) $stage
 }
 foreach ($dir in "src", "after-effects", "premiere-pro") {
-    & robocopy (Join-Path $root $dir) (Join-Path $stage $dir) /E /XD __pycache__ /NFL /NDL /NJH /NJS /NP | Out-Null
+    # Skip local runtime output (src/exports holds real exported media and is
+    # git-ignored) so it never leaks into the release or bloats the archive.
+    & robocopy (Join-Path $root $dir) (Join-Path $stage $dir) /E /XD __pycache__ exports /NFL /NDL /NJH /NJS /NP | Out-Null
     if ($LASTEXITCODE -ge 8) { throw "robocopy $dir failed (exit $LASTEXITCODE)." }
+}
+foreach ($junk in "logs", "exports", "better-brush.log") {
+    $j = Join-Path $stage $junk
+    if (Test-Path $j) { Remove-Item -Recurse -Force $j }
 }
 New-Item -ItemType Directory -Force "$stage\setup" | Out-Null
 foreach ($f in "Install Everything.bat", "Install Panels.bat", "Uninstall Panels.bat") {
