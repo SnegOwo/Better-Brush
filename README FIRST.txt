@@ -47,6 +47,15 @@ QUICK START — DESKTOP APP
  3. Ctrl+O to open a clip (or just drag one in), click your subject once,
     press Propagate to End, refine with the brush (B) if it needs it, then
     Ctrl+E to export.
+  - Or press "Auto-Roto..." in the Segment panel: it detects the subjects on
+    each shot and tracks them all as separate objects. Leave the subject
+    blank to find every subject with the current model, or type a name to
+    use SAM 3.1 text prompts instead.
+  - Text prompts (Segment panel > Text Segment) need SAM 3.1 chosen in
+    AI Model, the optional sam3 package and the gated checkpoint. With any
+    other model, place points and press Segment Frame.
+  - Choosing a model manually is kept; if it needs more VRAM than your GPU
+    has (or sam3 is missing for SAM 3.1), the app shows a warning.
 
   - Works best with an NVIDIA GPU, but runs on CPU too (slower) and has an
     AMD/Intel DirectML tier.
@@ -149,6 +158,13 @@ TROUBLESHOOTING — APP
     already in checkpoints\ (tiny/small/base+ are bundled).
   - Matting is on by default and reads weights from checkpoints\matanyone2\
     (bundled).
+  - "Text Segment" asks for SAM 3.1: text prompts only run on SAM 3.1. Pick
+    it in AI Model (needs the sam3 package, gated checkpoint and a capable
+    CUDA GPU), or use points with a SAM 2.1 model.
+  - Auto-Roto found nothing: try another subject name, or leave the subject
+    blank to detect every subject with the current model.
+  - Auto-Roto can take a while on long clips; Cancel keeps the masks tracked
+    so far.
   - If a job fails, check the status bar and logs\better-brush.log.
 
 LICENSE

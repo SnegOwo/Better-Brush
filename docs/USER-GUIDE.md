@@ -102,9 +102,9 @@ The **Content** preset changes SAM 2 mask-token and IoU behavior:
 - **Human** — faces, hair, and skin detail.
 - **Object** — a safe general-purpose starting point.
 
-The **AI Model** section can stay on **Auto (recommended)**. The profiler chooses a model that leaves safety headroom instead of filling all available VRAM. You can force a specific tier when you understand the memory cost.
+The **AI Model** section can stay on **Auto (recommended)**. The profiler chooses a model that leaves safety headroom instead of filling all available VRAM. You can force a specific tier when you understand the memory cost. A manual choice is kept for the active profile; if it needs more VRAM than your GPU has, or SAM 3.1 is picked without the optional `sam3` package, the app shows a warning and adds it below the hardware label.
 
-**SAM 3.1 (Object Multiplex)** is an additional choice for capable CUDA machines. It is optional: install the `sam3` extra, request access to the gated `facebook/sam3.1` checkpoint, and authenticate with `hf auth login`. SAM 2 remains the default and is not removed.
+**SAM 3.1 (Object Multiplex)** is an additional choice for capable CUDA machines. It is optional: install the `sam3` extra, request access to the gated `facebook/sam3.1` checkpoint, and authenticate with `hf auth login`. SAM 2 remains the default and is not removed. SAM 3.1 also enables text prompts (see below).
 
 <div align="center"><span style="color:#4ade80">Recommendation:</span> start with Auto; change the model per shot only when the QC inspector shows a real problem.</div>
 
@@ -118,6 +118,17 @@ The **AI Model** section can stay on **Auto (recommended)**. The profiler choose
 4. Press **Segment Frame**.
 
 The result is a binary matte. The app stores the mask and adds the frame to the keyframe set. A single frame is often enough to start propagation; a second correction frame is useful when the subject changes shape quickly.
+
+### Find a subject by text (SAM 3.1)
+
+With **SAM 3.1** selected in the AI Model list, type a subject description such
+as `the guitarist` in the Segment panel's text box and press **Text Segment**.
+SAM 3.1 finds the matching masks on the current frame and applies the highest
+scoring one as the mask for this frame, with no points needed.
+
+This requires the optional `sam3` package, access to the gated checkpoint and a
+capable CUDA GPU. With any other model selected, **Text Segment** shows a
+message asking you to pick SAM 3.1; use points and **Segment Frame** instead.
 
 ### When the mask is wrong
 
@@ -151,6 +162,22 @@ The Brush works on the current frame and is also used as a prompt for a SAM 2 re
 - Shift-drag the timeline to create an export range.
 
 A cut is useful even if you do not change shots: it gives the shot-profile system a clear processing boundary and prevents flicker from leaking between edits.
+
+### Auto-Roto
+
+**Auto-Roto...** (in the Segment panel, or under the Export menu) finds and
+tracks the subjects of the whole clip as separate objects:
+
+- Leave the subject box blank to detect every subject on the first frame of
+  each shot with the current model (up to 6 subjects), then track them all.
+- Type a subject name to find only that subject with SAM 3.1 text prompts
+  instead. This requires SAM 3.1 (optional `sam3` package, gated checkpoint and
+  a capable CUDA GPU).
+- Existing scene cuts are used; when none are set, cuts are detected first.
+- On SAM 2 all subjects in a shot are tracked in one pass per shot. SAM 3.1 and
+  EfficientTAM are single-object backends and track one subject at a time.
+- Each subject becomes its own object with masks and keyframes. You can cancel
+  the job; masks tracked so far are kept and the status bar says `(cancelled)`.
 
 ---
 
@@ -374,6 +401,9 @@ Everything is local. The app stores projects where you save them, models under `
 | Export window sits on "Preparing export" | It is decoding every masked frame before rendering; a long clip takes a moment on first run |
 | GPU warning | Close other GPU-heavy apps and let VRAM/thermal headroom recover |
 | Project will not open | Keep the `.bbproj` beside its video, or use **Locate Video** |
+| Text Segment says SAM 3.1 is required | Text prompts only run on SAM 3.1; pick it in AI Model (needs `sam3`, the gated checkpoint and a CUDA GPU) or use points with a SAM 2.1 model |
+| Warning when picking a model | The model needs more VRAM than the GPU has, or SAM 3.1 lacks the `sam3` package; pick a smaller tier or install the extra |
+| Auto-Roto finds no subjects | Try another subject name, or leave the subject box blank to detect every subject with the current model |
 | A long session is risky | Create a named checkpoint before continuing |
 
 ---

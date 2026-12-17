@@ -102,6 +102,12 @@ A per-shot profile can force a model. `_ensure_sam_manager` compares the request
 
 SAM 3.1 is never imported at module import time and never becomes the automatic choice on an unknown or unsupported backend. The SAM 2 path remains the default for CPU, DirectML, and machines without the optional dependency/access token.
 
+**Text prompts.** `SAM2Manager.supports_text_prompts` is true only for SAM 3.1, and `predict_frame_text(frame, text)` loads the image predictor, calls `Sam3ImageAdapter.predict_text` and returns `MaskResult`s ranked by score. `MainWindow._run_text_segmentation` runs it through `InferenceWorker.set_task_text` and applies the best mask to the current frame; any other model gets a message instead. Do not call it on a manager whose model is not SAM 3.1.
+
+**Manual model choices and warnings.** `_recommendation_for_active_profile` keeps a model the user picked manually instead of overwriting it with the auto recommendation. `SAM2Profiler.manual_model_warning(profile, model_size)` returns a message when the model's VRAM threshold exceeds the target GPU's VRAM, when SAM 3.1 is picked without a CUDA GPU, or when no GPU is available; `MainWindow._warn_if_manual_model_unfit` also warns when SAM 3.1 is picked without the `sam3` package and appends the warning below the hardware label.
+
+**Auto-Roto.** `src/processing/auto_roto.py` holds the pure planning step: `detect_subjects` (grid probe plus face seed, or SAM 3.1 text prompt, filtered by area/confidence/border gates and NMS), `plan_tracks` (match detections across shots by IoU or centroid distance, up to 6 tracks) and `shot_ranges_from_cuts`. `AutoRotoWorker` in `inference_worker.py` detects on each shot's first frame, then tracks: when `SAM2Manager.supports_multi_object_tracking` is true (SAM 2) it calls `init_video` once, `reset_tracking_state` per seeded shot, seeds every track with `add_mask_to_video(obj_id=track + 1)` and propagates once per shot; SAM 3.1 and EfficientTAM use the sequential per-subject fallback. The dialog (`AutoRotoDialog`) and menu actions live in `MainWindow._on_auto_roto` / `_start_auto_roto`; cancellation keeps partial masks.
+
 Optional NVML telemetry is used by the monitor for live utilization, VRAM, temperature, and pressure. It is not required for inference.
 
 ---
@@ -307,8 +313,25 @@ The Windows bundle is produced with PyInstaller:
 
 ```bash
 pyinstaller --clean better_brush.spec
-pyinstaller --clean --noconfirm --distpath BetterbrushDistV3 better_brush.spec
 ```
+
+For a complete release (portable zip plus Inno Setup installer), use the
+maintainer script instead of calling PyInstaller by hand:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File tools\build_release.ps1
+```
+
+It reads `APP_VERSION` from `src/core/constants.py`, runs PyInstaller unless
+`-SkipBuild` is passed, assembles `dist-final\BetterBrush-<version>-Windows\`
+(app, `checkpoints\` next to the exe, source, panels, EffectCraft payload,
+launchers), prunes runtime-dead payloads (`torch` `.lib`/`.pyi` files and the
+unused intro movie), zips the folder with 7-Zip (`-SkipZip` to skip) and
+compiles `tools\release\betterbrush-setup.iss` with Inno Setup's `ISCC.exe`
+(`-SkipInstaller` to skip; pass `-ISCC <path>` if it is not on PATH). All
+output under `dist-final\` is git-ignored. The script skips `__pycache__` and
+`exports` when copying `src`, so local exported media never ends up in a
+release.
 
 Optional models and FFmpeg are resolved through the constants and detector modules. New modules imported from `MainWindow` or a package `__init__` are included automatically; if a module is only discovered dynamically, add it to the spec explicitly.
 

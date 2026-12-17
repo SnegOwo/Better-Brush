@@ -21,7 +21,7 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-FSL--1.1--MIT-2ea043" alt="License: FSL-1.1-MIT (source-available, becomes MIT in 2028)" /></a>
   <img src="https://img.shields.io/badge/version-1.0.2-blueviolet" alt="Version 1.0.2" />
   <img src="https://img.shields.io/badge/platform-Windows-0078d4" alt="Platform: Windows" />
-  <img src="https://img.shields.io/badge/tests-538%20passing-brightgreen" alt="Tests: 538 passing" />
+  <img src="https://img.shields.io/badge/tests-590%20passing-brightgreen" alt="Tests: 590 passing" />
 </p>
 
 <p align="center"><b>100% local</b> · <b>100% free</b> · <b>source-available</b></p>
@@ -82,6 +82,9 @@ required for that panel.
   works (slower). The app picks the strongest model that fits your VRAM.
 - The **editor panels** need Python. **`Install Everything.bat`** installs it,
   creates `.bb-env`, pulls PyTorch and registers the panels in one go.
+- **SAM 3.1 text prompts** are optional and need an NVIDIA CUDA GPU with enough
+  VRAM, the `sam3` extra and access to Meta's gated checkpoint. The app warns
+  if the selected model does not fit the GPU or `sam3` is not installed.
 
 ---
 
@@ -105,6 +108,11 @@ Regenerate with `python tools/make_demo_gif.py`.</sub>
 - **Segment** — click to include, right-click to exclude. Anime, human and
   object presets, prompt-aware mask ranking, scene-cut detection.
 - **Propagate** — SAM 2 tracks the subject across the shot, frame by frame.
+- **Auto-Roto** — one action finds the subjects on each shot, creates one
+  object per subject and tracks them through the clip. On SAM 2 all subjects
+  in a shot are tracked in one pass; typed subjects use SAM 3.1 text prompts.
+- **Text prompts** — type a subject name ("the guitarist") and SAM 3.1 finds
+  the matching mask on the current frame. Requires the optional SAM 3.1 model.
 - **Matte** — learned video matting for real hair and motion blur, guided-filter
   edge cleanup, optical-flow temporal smoothing, per-shot profiles.
 - **Anime / AMV engine** — line lock snaps mattes to the pencil line, cel hold
@@ -126,6 +134,11 @@ Regenerate with `python tools/make_demo_gif.py`.</sub>
 4. **Refine** — `B` for the brush; paint corrections where it drifts.
 5. **Inspect** — `Ctrl+Shift+M` runs the QC Inspector.
 6. **Export** — `Ctrl+E`. Or queue several projects (`Ctrl+Shift+Q`).
+
+In a hurry? **Auto-Roto...** in the Segment panel (also under the Export menu)
+finds every subject in each shot with the current model and tracks them all as
+separate objects. Leave the subject blank to detect every subject, or type a
+name to find that subject with SAM 3.1 text prompts (requires SAM 3.1).
 
 Every step is reversible: re-segment, swap models, change a profile, or roll
 back to a checkpoint. **Help → Quick Tutorial** gives a guided tour in-app.
@@ -210,7 +223,7 @@ CPU), `-e ".[sam3]"` (SAM 3.1).
 ## Development
 
 ```bash
-python -m pytest tests/ -q                          # 538 tests, no GPU required
+python -m pytest tests/ -q                          # 590 tests, no GPU required
 python -m pytest extensions/effectcraft/tests -q    # EffectCraft bridge (104 tests)
 python -m ruff check src/                           # lint
 pyinstaller --clean better_brush.spec               # developer build

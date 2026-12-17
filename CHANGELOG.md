@@ -6,6 +6,40 @@ Format follows [Keep a Changelog](https://keepachangelog.com/), versioning is
 
 ## [Unreleased]
 
+### Added
+- **Auto-Roto in the desktop app.** The Segment panel and the Export menu now
+  have an **Auto-Roto...** action that detects subjects on the first frame of
+  each shot, matches them across shots, and creates one object per subject with
+  propagated masks. Leave the subject blank to detect every subject (up to 6
+  per frame) with the current model; type a subject name to use SAM 3.1 text
+  prompts instead (requires SAM 3.1). Cancelling keeps the masks tracked so far.
+- **Text prompts for SAM 3.1.** The Segment panel gained a text box and a
+  **Text Segment** button. With SAM 3.1 selected, typing a description such as
+  "the guitarist" finds the best matching mask on the current frame and applies
+  it. Other models show a message explaining that SAM 3.1 is required.
+- `tools/build_release.ps1` and `tools/release/` for maintainers: one command
+  builds the Windows portable zip and Inno Setup installer from a PyInstaller
+  bundle.
+
+### Changed
+- **Auto-Roto tracks all subjects in one pass per shot on SAM 2.**
+  `AutoRotoWorker` now loads video frames once, seeds every track for the shot
+  on one video state and propagates once, instead of reloading the model for
+  each subject. SAM 3.1 and EfficientTAM remain on the sequential per-subject
+  loop because they are single-object backends.
+- **Tutorial dialog redesigned** with a step sidebar, progress bar, a "where to
+  click" card and denser body text; two steps cover text prompts and Auto-Roto.
+  Navigation, Try actions and shortcuts are unchanged.
+
+### Fixed
+- **A manually chosen AI Model is honoured.** Picking a model in the AI Model
+  list is no longer replaced by the automatic recommendation for the active
+  profile.
+- **Warning when a manually selected model does not fit.** Choosing a model
+  that needs more VRAM than the GPU has, or SAM 3.1 without the optional
+  `sam3` package, now shows a warning and adds it to the hardware label instead
+  of failing later without explanation.
+
 ## [1.0.2] - 2026-11-03
 
 ### Fixed

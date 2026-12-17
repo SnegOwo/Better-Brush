@@ -113,6 +113,20 @@ Segmentation is the process of converting a single frame's point prompts into a 
 - Use the **Brush** for a small local correction rather than redoing the whole shot.
 - Try a different content preset (Anime/AMV, Human, Object).
 
+### Text prompts (SAM 3.1)
+
+With **SAM 3.1** selected in the AI Model list, the Segment panel's text box and
+**Text Segment** button segment by description instead of points:
+
+1. Type a subject such as `the guitarist` and press **Text Segment**.
+2. SAM 3.1 returns the masks matching the description on the current frame.
+3. The highest-scoring mask becomes the current frame's mask (and keyframe),
+   exactly like a point segmentation.
+
+Text prompts require SAM 3.1: the optional `sam3` package, access to the gated
+checkpoint and a CUDA GPU. With any other model, **Text Segment** explains that
+SAM 3.1 is required and suggests using points with **Segment Frame**.
+
 ### Content presets
 
 The content preset changes how the SAM 2 decoder evaluates candidate masks:
@@ -151,6 +165,30 @@ Propagation carries a keyframe matte forward (or backward) through the clip.
 - You can add cuts manually even when the shot doesn't change — this is useful for organising processing.
 
 On **Anime / AMV**, post-processing additionally reuses masks verbatim across **held cels** (frames that are the same drawing on 2s/3s), which removes boiling and skips wasted work. See [§26](#26-anime--amv-engine).
+
+### Auto-Roto
+
+**Auto-Roto...** in the Segment panel (also under the Export menu) fills a
+whole clip with masks in one job:
+
+- **Detection** runs on the first frame of each shot. With the subject box
+  blank it probes a grid of SAM points plus a face-centre seed, keeps up to 6
+  candidates that pass the area, confidence, border and overlap gates, and
+  ignores duplicates. With a subject name it asks SAM 3.1 text prompts instead
+  (requires SAM 3.1).
+- **Shot list**: the current scene cuts are used; when none exist, scene cuts
+  are detected first.
+- **Tracks**: detections are matched across shots by mask overlap (IoU) or
+  closeness of their centres, so an object keeps its identity through the clip.
+  Up to 6 tracks are created.
+- **Tracking**: on SAM 2 all tracks seeded in a shot are tracked in one pass
+  per shot (one video state, one seed per track, one propagation). SAM 3.1 and
+  EfficientTAM are single-object backends and keep a sequential per-subject
+  loop.
+- **Output**: one object per subject, with masks and keyframes, is added to the
+  project (the single empty starting object is reused for the first subject).
+  Cancelling stops between frames and keeps the masks tracked so far; the
+  status bar then marks the result as cancelled.
 
 ### Timeline export range
 
@@ -489,6 +527,8 @@ BetterBrush supports tracking multiple subjects in the same clip.
 
 In multi-object mode, each object gets a coloured dot on the timeline and a unique rim glow colour in the canvas, so you can tell them apart at a glance.
 
+**Auto-Roto...** creates these objects automatically: it detects up to 6 subjects per shot and adds one object per subject with its tracked masks (see [§5](#5-propagation)).
+
 ---
 
 ## 17. Models and hardware
@@ -505,7 +545,8 @@ In multi-object mode, each object gets a coloured dot on the timeline and a uniq
 ### Model selection
 
 - **Auto (recommended)** — the profiler chooses a model that leaves safety headroom instead of filling all available VRAM.
-- You can force a specific tier when you understand the memory cost.
+- You can force a specific tier when you understand the memory cost; the manual choice is kept for the active profile instead of being replaced by the automatic recommendation.
+- Choosing a model that needs more VRAM than the GPU has, or SAM 3.1 without the optional `sam3` package, shows a warning dialog and adds the warning below the hardware label.
 - A per-shot profile can force a model.
 
 ### Hardware profiler
@@ -529,6 +570,7 @@ The safety policy keeps a fraction of free VRAM. Recommendations are never "the 
 - Authenticate with `hf auth login`.
 - CUDA/VRAM floor is deliberately higher than every SAM 2 tier.
 - Never imported at module import time; never the automatic choice on an unknown or unsupported backend.
+- Enables **Text Segment** in the Segment panel and text-prompt subjects in **Auto-Roto**; other models refuse text prompts with a message.
 
 ---
 
