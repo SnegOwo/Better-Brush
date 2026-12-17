@@ -160,6 +160,11 @@ if (Test-Path $mov) {
     $pruned += (Get-Item $mov).Length
     Remove-Item -Force $mov
 }
+$torch_tests = "$stage\_internal\torch\testing"
+if (Test-Path $torch_tests) {
+    $pruned += (Get-ChildItem $torch_tests -Recurse -File | Measure-Object Length -Sum).Sum
+    Remove-Item -Recurse -Force $torch_tests
+}
 Write-Host ("Pruned: {0:N0} MB" -f ($pruned / 1MB))
 
 $size = (Get-ChildItem $stage -Recurse -File | Measure-Object Length -Sum).Sum

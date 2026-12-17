@@ -11,7 +11,7 @@
 
 <p align="center">
   <a href="https://huggingface.co/Sneg0wo/better-brush">
-    <img src="https://img.shields.io/badge/%E2%AC%87%20Download-Windows%201.0.2-00b4f0?style=for-the-badge" alt="Download Better Brush for Windows (Hugging Face)" />
+    <img src="https://img.shields.io/badge/%E2%AC%87%20Download-Windows%201.1.0-00b4f0?style=for-the-badge" alt="Download Better Brush for Windows (Hugging Face)" />
   </a>
   <br/>
   <sub><b>All Windows builds are on <a href="https://huggingface.co/Sneg0wo/better-brush">Hugging Face</a>.</b> GitHub hosts the source and docs.</sub>
@@ -19,7 +19,7 @@
 
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-FSL--1.1--MIT-2ea043" alt="License: FSL-1.1-MIT (source-available, becomes MIT in 2028)" /></a>
-  <img src="https://img.shields.io/badge/version-1.0.2-blueviolet" alt="Version 1.0.2" />
+  <img src="https://img.shields.io/badge/version-1.1.0-blueviolet" alt="Version 1.1.0" />
   <img src="https://img.shields.io/badge/platform-Windows-0078d4" alt="Platform: Windows" />
   <img src="https://img.shields.io/badge/tests-590%20passing-brightgreen" alt="Tests: 590 passing" />
 </p>
@@ -40,8 +40,8 @@ there if you prefer a normal Windows installation.
 ### Recommended — the portable build
 
 1. Open **[huggingface.co/Sneg0wo/better-brush](https://huggingface.co/Sneg0wo/better-brush)**.
-2. In the **`portable/`** folder, download `BetterBrush-1.0.2-Windows.zip`
-   (5.0 GB).
+2. In the **`portable/`** folder, download `BetterBrush-1.1.0-Windows.zip`
+   (about 4.5 GB).
 3. Extract the whole archive to a normal folder. Do not run it from the zip
    viewer.
 4. Double-click **`BetterBrush.exe`**. For the editor panels, run
@@ -53,7 +53,7 @@ an external drive, and is removed by deleting its folder.
 ### Also works — the installer
 
 1. In the **`installer/`** folder, download **all four files** into the same
-   folder: `BetterBrush-1.0.2-Windows-Setup.exe` and the three `Setup-*.bin`
+   folder: `BetterBrush-1.1.0-Windows-Setup.exe` and the three `Setup-*.bin`
    parts.
 2. Run the `.exe`. It installs Better Brush **and registers all three panels**
    (After Effects, Premiere Pro, EffectCraft) — there are no component choices.
@@ -125,6 +125,31 @@ Regenerate with `python tools/make_demo_gif.py`.</sub>
   checksummed version history.
 - **Export** — PNG sequence, ProRes 4444, QuickTime Animation, or H.264 over a
   chroma-key background, up to 8K.
+
+### Auto-Roto speed vs tracking subjects one at a time
+
+On `main`, and in the first Auto-Roto version, each subject is tracked with its
+own video setup and propagation pass. This branch's Auto-Roto seeds every track
+in a shot and propagates them all in one pass on SAM 2, so video setup runs once
+instead of once per subject.
+
+Measured on 2026-12-17 with SAM 2.1 Small on a NVIDIA RTX 5060 Laptop (8 GB
+VRAM), a 1080p clip, 40 frames, 5 subjects, state and video offload on:
+
+| Tracking path | Video setup (`init_video`) | Propagate 40 frames | Total |
+|---|---:|---:|---:|
+| One subject at a time (main branch workflow / old Auto-Roto) | 5 × 13.4–22.4 s = 88.7 s | 5 × 4.6 s = 23.2 s | **111.9 s** |
+| Auto-Roto, 5 subjects in one pass (this branch) | 31.2–35.2 s once | 16.5–22.7 s | **47.7–57.9 s** |
+
+That is **about 2.1× faster** for the tracking step in this test (two one-pass
+runs: 1.9×–2.3×; average 52.8 s vs 111.9 s, roughly 53% less time). The gain
+comes from paying video setup once:
+propagation itself takes about the same total time for the same subjects.
+Single-subject tracking is unchanged, and detection (scene cuts / subject
+detection) is not part of these numbers. The benefit grows with the number of
+subjects because setup is paid once; SAM 3.1 and EfficientTAM use the
+single-object path and do not get the one-pass speedup. These are one-machine,
+single-run measurements, not a guarantee for every GPU or clip.
 
 ## Quick start
 

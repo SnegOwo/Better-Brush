@@ -6,6 +6,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/), versioning is
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-17
+
 ### Added
 - **Auto-Roto in the desktop app.** The Segment panel and the Export menu now
   have an **Auto-Roto...** action that detects subjects on the first frame of

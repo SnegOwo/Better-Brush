@@ -5,13 +5,13 @@
 ;     %LOCALAPPDATA%\Programs\Better Brush
 ;   - Offers desktop / start-menu shortcuts
 ;   - Registers After Effects, Premiere Pro and EffectCraft panels
-; Build:  ISCC.exe /DBBVersion=1.0.2 /DBBRoot=<dist> /DBBOutDir=<out> betterbrush-setup.iss
+; Build:  ISCC.exe /DBBVersion=1.1.0 /DBBRoot=<dist> /DBBOutDir=<out> betterbrush-setup.iss
 
 #ifndef BBVersion
-  #define BBVersion "1.0.2"
+  #define BBVersion "1.1.0"
 #endif
 #ifndef BBRoot
-  #define BBRoot "..\..\dist-final\BetterBrush-1.0.2-Windows"
+  #define BBRoot "..\..\dist-final\BetterBrush-1.1.0-Windows"
 #endif
 #ifndef BBOutDir
   #define BBOutDir "..\..\dist-final"
