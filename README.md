@@ -26,6 +26,8 @@
 
 <p align="center"><b>100% local</b> · <b>100% free</b> · <b>source-available</b></p>
 
+<p align="center"><b>New in 1.1.0:</b> Auto-Roto, SAM 3.1 text prompts, and Auto-Roto tracking about <b>2.1× faster</b> on SAM 2 (5-subject test) — <a href="#auto-roto-speed-vs-tracking-subjects-one-at-a-time">how it was measured</a></p>
+
 ---
 
 ## Download and install
@@ -110,7 +112,8 @@ Regenerate with `python tools/make_demo_gif.py`.</sub>
 - **Propagate** — SAM 2 tracks the subject across the shot, frame by frame.
 - **Auto-Roto** — one action finds the subjects on each shot, creates one
   object per subject and tracks them through the clip. On SAM 2 all subjects
-  in a shot are tracked in one pass; typed subjects use SAM 3.1 text prompts.
+  in a shot are tracked in one pass, about **2.1× faster** tracking for 5
+  subjects in our test; typed subjects use SAM 3.1 text prompts.
 - **Text prompts** — type a subject name ("the guitarist") and SAM 3.1 finds
   the matching mask on the current frame. Requires the optional SAM 3.1 model.
 - **Matte** — learned video matting for real hair and motion blur, guided-filter

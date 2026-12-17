@@ -24,11 +24,15 @@ Format follows [Keep a Changelog](https://keepachangelog.com/), versioning is
   bundle.
 
 ### Changed
-- **Auto-Roto tracks all subjects in one pass per shot on SAM 2.**
-  `AutoRotoWorker` now loads video frames once, seeds every track for the shot
-  on one video state and propagates once, instead of reloading the model for
-  each subject. SAM 3.1 and EfficientTAM remain on the sequential per-subject
-  loop because they are single-object backends.
+- **Auto-Roto tracks all subjects in one pass per shot on SAM 2, about 2.1×
+  faster tracking for 5 subjects.** `AutoRotoWorker` now loads video frames
+  once, seeds every track for the shot on one video state and propagates once,
+  instead of reloading the model for each subject. Measured on a 1080p,
+  40-frame, 5-subject clip with SAM 2.1 Small on an RTX 5060 Laptop: 52.8 s on
+  average vs 111.9 s sequential (1.9×-2.3× over two runs, tracking stage only;
+  detection, single-subject tracking and single-object backends are unchanged).
+  SAM 3.1 and EfficientTAM remain on the sequential per-subject loop because
+  they are single-object backends.
 - **Tutorial dialog redesigned** with a step sidebar, progress bar, a "where to
   click" card and denser body text; two steps cover text prompts and Auto-Roto.
   Navigation, Try actions and shortcuts are unchanged.
